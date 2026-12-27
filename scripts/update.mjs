@@ -33,14 +33,23 @@ try {
   } else {
     const version = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).version;
     const incoming = parts(version);
-    const patch = join(root, 'patches/fork-aiostreams.patch');
-    const check = spawnSync('git', ['apply', '--check', patch], { cwd: source });
-    if (check.status === 0) {
-      git(source, 'apply', patch);
+    const streams = readFileSync(join(source, 'src/streams.js'), 'utf8');
+    const hasNativeAio = newer(incoming, [1, 4, 99]) &&
+      /service:\s*['"]easynews['"]/.test(streams) &&
+      /cached:\s*true/.test(streams) && /folderName:\s*folderName\(/.test(streams) &&
+      /function languageLine\(/.test(streams);
+    if (hasNativeAio) {
+      console.log('Original project includes the AIOStreams changes.');
     } else {
-      const reverse = spawnSync('git', ['apply', '--reverse', '--check', patch], { cwd: source });
-      if (reverse.status !== 0) throw new Error('AIOStreams patch conflicts with upstream; manual review required.');
-      console.log('Original project already contains the AIOStreams patch.');
+      const patch = join(root, 'patches/fork-aiostreams.patch');
+      const check = spawnSync('git', ['apply', '--check', patch], { cwd: source });
+      if (check.status === 0) {
+        git(source, 'apply', patch);
+      } else {
+        const reverse = spawnSync('git', ['apply', '--reverse', '--check', patch], { cwd: source });
+        if (reverse.status !== 0) throw new Error('AIOStreams patch conflicts with upstream; manual review required.');
+        console.log('Original project already contains the AIOStreams patch.');
+      }
     }
     replaceOnce(join(source, 'src/server.js'), "token: config ? parts[0] : '', version });",
       "token: config ? parts[0] : '', version, publicUrl: (process.env.PUBLIC_URL || '').replace(new RegExp('/+$'), '') });");
