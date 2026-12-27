@@ -1,5 +1,5 @@
 name: Easynews Ultra
-version: "1.5.0-1"
+version: "1.5.0-2"
 slug: easynews_ultra
 description: Easynews add-on for Stremio, Nuvio and AIOStreams
 url: https://github.com/consti75/easynews-ultra
@@ -17,8 +17,14 @@ webui: "http://[HOST]:[PORT:7000]/configure"
 options:
   public_url: ""
   max_pages: 3
+  check_ms: 4000
+  check_files: 20
+  cache_entries: 150
   prefetch: true
 schema:
   public_url: str
   max_pages: int(1,10)
+  check_ms: int(0,60000)
+  check_files: int(0,500)
+  cache_entries: int(1,10000)
   prefetch: bool
