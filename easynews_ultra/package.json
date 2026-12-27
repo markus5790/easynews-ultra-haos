@@ -1,0 +1,27 @@
+{
+  "name": "easynews-ultra",
+  "version": "1.4.4",
+  "description": "Fast, accurate Easynews add-on for Stremio, Nuvio and AIOStreams",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "keywords": [
+    "stremio",
+    "stremio-addon",
+    "easynews",
+    "usenet",
+    "nuvio"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/viniciusss100/easynews-ultra.git"
+  }
+}

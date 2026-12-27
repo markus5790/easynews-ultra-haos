@@ -1,0 +1,24 @@
+name: Easynews Ultra
+version: "1.4.4-1"
+slug: easynews_ultra
+description: Easynews add-on for Stremio, Nuvio and AIOStreams
+url: https://github.com/consti75/easynews-ultra
+arch:
+  - aarch64
+  - amd64
+startup: services
+boot: auto
+init: false
+ports:
+  7000/tcp: 7000
+ports_description:
+  7000/tcp: Web configuration and add-on endpoint
+webui: "http://[HOST]:[PORT:7000]/configure"
+options:
+  public_url: ""
+  max_pages: 3
+  prefetch: true
+schema:
+  public_url: str
+  max_pages: int(1,10)
+  prefetch: bool
