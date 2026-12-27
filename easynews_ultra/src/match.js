@@ -170,6 +170,14 @@ export function fromNamesake(text, seconds, want) {
   return Boolean(seconds && want.seconds && !near(want.seconds, 0.35) && others.some(n => near(n.seconds, 0.15)));
 }
 
+/** The year of a film if its file name has none but the running time fits. */
+export function missingYear(name, seconds, want) {
+  if (want.type !== 'movie' || !want.year || !want.seconds || !seconds) return undefined;
+  if (Math.abs(seconds - want.seconds) > Math.max(want.seconds * 0.12, 420)) return undefined;
+  const title = new Set(want.forms.flat());
+  return words(name).some(w => YEAR.test(w) && !title.has(w)) ? undefined : want.year;
+}
+
 /** Garbage names such as "a8f3e01b9c" or "abc.xyz" say nothing about the content. */
 export function isObfuscated(name) {
   const s = String(name ?? '').trim();
