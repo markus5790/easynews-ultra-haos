@@ -1,7 +1,7 @@
 import { Cache } from './cache.js';
 import { PAGE_SIZE, checkFiles, known, search } from './easynews.js';
 import { lookup } from './meta.js';
-import { episodeTag, matchFile, missingYear } from './match.js';
+import { episodeTag, hasTitle, matchFile, missingYear } from './match.js';
 
 const pad = n => String(n).padStart(2, '0');
 
@@ -90,15 +90,37 @@ const LANG = {
 const TO2 = new Map(Object.entries(LANG).flatMap(([two, all]) => all.map(c => [c, two])));
 const two = codes => [...new Set(codes.map(c => TO2.get(c) ?? c).filter(c => c && c !== 'und'))];
 
-const NAME_LANG = [
-  ['de', /\b(?:german|deutsch)\b/i], ['fr', /\b(?:french|truefrench|vff|vfq|vfi|vf2)\b/i],
-  ['es', /\b(?:spanish|castellano)\b/i], ['it', /\b(?:italian|ita)\b/i], ['nl', /\b(?:dutch)\b/i], ['ru', /\b(?:russian|rus)\b/i],
-];
-/** Tracks are often labelled wrong or not at all, so the release name adds to them. */
-export function languagesOf(file, label) {
+const NAME_LANG = Object.entries({
+  de: 'german|deutsch', en: 'english', fr: 'french|truefrench|vff|vfq|vfi|vf2', es: 'spanish|castellano', it: 'italian|ita',
+  nl: 'dutch', pt: 'portuguese|dublado', pl: 'polish|pldub|lektor', ru: 'russian|rus', ja: 'japanese', ko: 'korean',
+  zh: 'chinese|mandarin|cantonese', sv: 'swedish', da: 'danish', no: 'norwegian', fi: 'finnish', tr: 'turkish', cs: 'czech',
+  hu: 'hungarian', ar: 'arabic', hi: 'hindi', uk: 'ukrainian|ukr', el: 'greek', ro: 'romanian', he: 'hebrew', th: 'thai',
+}).map(([code, all]) => [code, new RegExp(`\\b(?:${all})\\b(?! ?-?sub(?:s|bed|titles?|titled)?\\b)`, 'i')]);
+
+/**
+ * Tracks are often labelled wrong or not at all, so the release name adds to them.
+ * Words of the title itself do not count: "The Italian Job" says nothing about the audio.
+ */
+export function languagesOf(file, label, titles = []) {
   const audio = two(file.audio);
-  for (const [code, re] of NAME_LANG) if (!audio.includes(code) && re.test(label.replace(/_/g, ' '))) audio.push(code);
+  let text = label.replace(/[._]/g, ' ');
+  for (const title of titles) {
+    if (!NAME_LANG.some(([, re]) => re.test(title))) continue;
+    const parts = title.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    text = text.replace(new RegExp(parts.join('[^\\p{L}\\p{N}]+'), 'giu'), ' ');
+  }
+  for (const [code, re] of NAME_LANG) if (!audio.includes(code) && re.test(text)) audio.push(code);
   return audio;
+}
+
+/**
+ * For "hide files that are only in other languages". Releases without any language in
+ * their name are in English as a rule. They only stay for users of English, for titles
+ * made in a chosen language, or if the title in the name is the one in that language.
+ */
+export function inChosenLanguage(file, config, want) {
+  if (file.languages.length) return file.languages.some(l => config.languages.includes(l));
+  return config.languages.includes('en') || Boolean(want.originalIsChosen || want.incomplete) || [file.label, file.name].some(n => hasTitle(n, want.ownForms ?? []));
 }
 
 export function details(label, file) {
@@ -223,14 +245,18 @@ export async function findFiles(config, type, id, report = {}) {
         rejected[m.why] = (rejected[m.why] ?? 0) + 1;
         continue;
       }
-      matched.push({ ...file, farm, port, label: m.label, via: m.via, year: missingYear(m.via === 'subject' ? m.label : file.name, file.seconds, want), res: resolution(file), languages: languagesOf(file, `${m.label} ${file.name}`) });
+      matched.push({ ...file, farm, port, label: m.label, via: m.via, year: missingYear(m.via === 'subject' ? m.label : file.name, file.seconds, want), res: resolution(file), languages: languagesOf(file, `${m.label} ${file.name}`, want.titles) });
     }
   }
   const all = unique(matched);
   const wanted = all.filter(f => {
     if (!config.qualities.includes(f.res)) return false;
     if (config.maxSizeGB && f.size > config.maxSizeGB * 1073741824) return false;
-    return !(config.languageOnly && f.languages.length && !f.languages.some(l => config.languages.includes(l)));
+    if (config.languageOnly && !inChosenLanguage(f, config, want)) {
+      rejected['other-language'] = (rejected['other-language'] ?? 0) + 1;
+      return false;
+    }
+    return true;
   }).sort(compare(config));
 
   const checkStarted = Date.now();

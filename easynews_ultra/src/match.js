@@ -170,6 +170,9 @@ export function fromNamesake(text, seconds, want) {
   return Boolean(seconds && want.seconds && !near(want.seconds, 0.35) && others.some(n => near(n.seconds, 0.15)));
 }
 
+/** Does the name begin with one of these titles? */
+export const hasTitle = (name, forms) => forms.some(form => prefixLength(words(name), form) > 0);
+
 /** The year of a film if its file name has none but the running time fits. */
 export function missingYear(name, seconds, want) {
   if (want.type !== 'movie' || !want.year || !want.seconds || !seconds) return undefined;

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1
+
+- **Fixed: "Hide files that are only in other languages" let many files through** ([#8](https://github.com/consti75/easynews-ultra/issues/8), thanks to Screamio). Files whose audio language Easynews does not know were always shown. The add-on now recognises 26 languages in the file name instead of 6. If the name says nothing either, the file is treated as English, unless its title is the one in your language.
+- "The Italian Job" and similar titles are no longer taken for Italian files.
+- The README explains what to do if AIOStreams hides the results next to other Usenet add-ons ([#7](https://github.com/consti75/easynews-ultra/issues/7)).
+
 ## 1.5.0
 
 - **Far fewer requests to Easynews.** Only files in your first language are checked in advance, at most 20 per title. Before, every match was checked.

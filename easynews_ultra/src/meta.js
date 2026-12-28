@@ -118,6 +118,13 @@ export function pickTitles(main, rows, languages) {
   return out;
 }
 
+/** Titles that prove a chosen language: not the main, English or original title, nor the beginning of one. */
+export function ownTitles(main, rows, languages) {
+  const id = t => words(t).join('');
+  const others = [main, ...rows.filter(r => !languages.includes(r.lang) && (r.lang === 'en' || r.kind === 'original')).map(r => r.title)].map(id);
+  return rows.filter(r => languages.includes(r.lang) && latin(r.title) && id(r.title).length >= 5 && !others.some(o => o.startsWith(id(r.title)))).map(r => r.title);
+}
+
 const country = c => ({ 'united states': 'us', usa: 'us', 'united kingdom': 'uk', uk: 'uk' })[String(c ?? '').split(',')[0].trim().toLowerCase()];
 
 /** Turns a Stremio id into everything needed for searching and matching. */
@@ -182,6 +189,8 @@ export async function lookup(type, id, languages = []) {
     localTitles: titles.filter(t => t === base.name || rows.some(r => r.title === t && r.kind === 'label' && languages.includes(r.lang))),
     name: base.name,
     forms: titleForms(titles),
+    ownForms: titleForms(ownTitles(base.name, rows, languages)),
+    originalIsChosen: rows.some(r => r.kind === 'original' && languages.includes(r.lang)),
     loose: looseForms(titles),
     year,
     endYear: type === 'series' ? endYear : undefined,
