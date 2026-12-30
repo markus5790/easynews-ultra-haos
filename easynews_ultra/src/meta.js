@@ -137,6 +137,7 @@ export async function lookup(type, id, languages = []) {
   let episode;
   let anime = false;
   let incomplete = false;
+  let others = [];
 
   if (parts[0] === 'kitsu') {
     base = await kitsu(parts[1]);
@@ -159,8 +160,13 @@ export async function lookup(type, id, languages = []) {
       [season, episode] = parts.slice(1).map(Number);
     }
     if (!/^tt\d+$/.test(imdb)) throw new NotFound(id);
+    const info = cinemeta(type, imdb).catch(() => imdbSuggest(type, imdb));
+    // Only needs the name, so it does not wait for the translated titles.
+    if (type === 'series' && episode >= 0 && season >= 0) {
+      others = info.then(b => within(3000, namesakes(b.name, imdb, season, episode), [])).catch(() => []);
+    }
     [base, rows] = await Promise.all([
-      cinemeta(type, imdb).catch(() => imdbSuggest(type, imdb)),
+      info,
       translations(imdb).catch(error => {
         console.error(`no translated titles for ${imdb}: ${error.message}`);
         incomplete = true;
@@ -195,7 +201,7 @@ export async function lookup(type, id, languages = []) {
     year,
     endYear: type === 'series' ? endYear : undefined,
     episodeTitle: own?.name ?? own?.title,
-    namesakes: type === 'series' && parts[0] !== 'kitsu' ? await within(3000, namesakes(base.name, imdb, season, episode), []) : [],
+    namesakes: await others,
     absolute: position >= 0 ? position + 1 : undefined,
     onlySeason,
     country: country(base.country),

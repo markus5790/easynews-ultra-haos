@@ -6,7 +6,10 @@ import { episodeTag, hasTitle, matchFile, missingYear } from './match.js';
 const pad = n => String(n).padStart(2, '0');
 
 /** Easynews treats | as OR and quotes as a phrase; other operators must go. */
-const phrase = title => `"${title.replace(/['’`´]s\b/gi, 's').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()}"`;
+const phrase = title => `"${title.replace(/['’`´]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()}"`;
+
+/** "Don't" is posted as "Dont" and as "Don.t". Easynews only finds the spelling that is asked for. */
+const spellings = title => (/['’`´]/.test(title) ? [title, title.replace(/['’`´]/g, ' ')] : [title]);
 
 function anyOf(terms) {
   const list = [...new Set(terms)];
@@ -15,6 +18,8 @@ function anyOf(terms) {
 
 const MAX_TITLES = 8;
 const CHECK_FILES = Number(process.env.CHECK_FILES ?? 20);
+/** With this many files in the first language, the extra searches are not needed. */
+const ENOUGH = 20;
 
 /**
  * "Harry Potter 1 Der Stein der Weisen" does not contain the phrase "Harry Potter und der
@@ -26,15 +31,18 @@ function looseQueries(want) {
   return (want.localTitles ?? []).filter(t => joint.test(t)).slice(0, 2)
     .map(t => phrase(t).slice(1, -1).split(' ').filter(w => !small.test(w)))
     .filter(w => w.length >= 3)
-    .map(w => ({ text: w.join(' '), field: 'fil' }));
+    .map(w => ({ text: w.join(' '), field: 'fil', extra: true }));
 }
 
-/** Returns [{ text, field }]. `field` is gps (everything) or fil (file names only). */
+/**
+ * Returns [{ text, field, extra }]. `field` is gps (everything) or fil (file names only).
+ * `extra` searches only run if the others find too little.
+ */
 export function buildQueries(want) {
   const names = [];
   for (const title of want.titles) {
     const forms = title.includes('&') ? [title.replace(/&/g, ' '), title.replace(/&/g, 'and')] : [title];
-    for (const f of forms) if (phrase(f).length > 3) names.push(phrase(f));
+    for (const f of forms.flatMap(spellings)) if (phrase(f).length > 3) names.push(phrase(f));
   }
   // "Die Matrix" adds nothing when "Matrix" is searched as well.
   const inner = names.map(n => n.slice(1, -1).toLowerCase());
@@ -227,31 +235,37 @@ export async function findFiles(config, type, id, report = {}) {
 
   const queries = buildQueries(want);
   const pages = Number(process.env.MAX_PAGES) || 3;
-  const settled = await Promise.allSettled(queries.map((q, i) => searchDeep(config, q, want, i ? 1 : pages)));
-  const good = settled.filter(s => s.status === 'fulfilled').map(s => s.value);
-  if (!good.length) throw settled[0].reason;
-  report.queries = queries.map((q, i) => ({ query: q.text, total: settled[i].value?.total ?? null, error: settled[i].reason?.message }));
-  report.searchMs = Date.now() - started - report.metaMs;
-
+  const settled = [];
   const rejected = {};
   const read = new Set();
   const matched = [];
-  for (const { files, farm, port } of good) {
-    for (const file of files) {
-      if (read.has(file.hash)) continue;
-      read.add(file.hash);
-      const m = matchFile(file, want);
-      if (!m.ok) {
-        rejected[m.why] = (rejected[m.why] ?? 0) + 1;
-        continue;
+  const fits = f => config.qualities.includes(f.res) && !(config.maxSizeGB && f.size > config.maxSizeGB * 1073741824);
+  const run = async list => {
+    const results = await Promise.allSettled(list.map(q => searchDeep(config, q, want, q === queries[0] ? pages : 1)));
+    results.forEach((result, i) => settled.push({ ...result, query: list[i].text }));
+    for (const { files, farm, port } of results.flatMap(r => r.value ?? [])) {
+      for (const file of files) {
+        if (read.has(file.hash)) continue;
+        read.add(file.hash);
+        const m = matchFile(file, want);
+        if (!m.ok) {
+          rejected[m.why] = (rejected[m.why] ?? 0) + 1;
+          continue;
+        }
+        matched.push({ ...file, farm, port, label: m.label, via: m.via, year: missingYear(m.via === 'subject' ? m.label : file.name, file.seconds, want), res: resolution(file), languages: languagesOf(file, `${m.label} ${file.name}`, want.titles) });
       }
-      matched.push({ ...file, farm, port, label: m.label, via: m.via, year: missingYear(m.via === 'subject' ? m.label : file.name, file.seconds, want), res: resolution(file), languages: languagesOf(file, `${m.label} ${file.name}`, want.titles) });
     }
-  }
+  };
+  await run(queries.filter(q => !q.extra));
+  const found = unique(matched).filter(f => f.languages.includes(config.languages[0]) && fits(f)).length;
+  if (found < ENOUGH) await run(queries.filter(q => q.extra));
+  if (!settled.some(s => s.status === 'fulfilled')) throw settled[0].reason;
+  report.queries = settled.map(s => ({ query: s.query, total: s.value?.total ?? null, error: s.reason?.message }));
+  report.searchMs = Date.now() - started - report.metaMs;
+
   const all = unique(matched);
   const wanted = all.filter(f => {
-    if (!config.qualities.includes(f.res)) return false;
-    if (config.maxSizeGB && f.size > config.maxSizeGB * 1073741824) return false;
+    if (!fits(f)) return false;
     if (config.languageOnly && !inChosenLanguage(f, config, want)) {
       rejected['other-language'] = (rejected['other-language'] ?? 0) + 1;
       return false;
