@@ -107,8 +107,8 @@ try {
     }
     replaceOnce(join(source, 'src/server.js'), "token: config ? parts[0] : '', version });",
       "token: config ? parts[0] : '', version, publicUrl: (process.env.PUBLIC_URL || '').replace(new RegExp('/+$'), '') });");
-    replaceOnce(join(source, 'src/page.js'), "const a=location.origin+'/'",
-      "const a=(S.publicUrl||location.origin)+'/'");
+    replaceOnce(join(source, 'src/page.js'), "const a=location.origin+'/'+token+'/manifest.json';",
+      "const a=(S.publicUrl||location.origin)+'/'+token+'/manifest.json';");
     execFileSync(process.execPath, [join(root, 'scripts/smoke.mjs'), source], { stdio: 'inherit' });
     let config = readFileSync(join(addon, 'config.yaml'), 'utf8');
     const match = /^version: "([^"]+)"$/m.exec(config);
