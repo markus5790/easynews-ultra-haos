@@ -24,7 +24,7 @@ function slot(account) {
 }
 
 const list = v => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [])
-  .map(s => String(s).trim().toLowerCase()).filter(Boolean);
+  .map(s => String(s).trim().toLowerCase()).filter(s => s && !s.startsWith('array('));
 const uniq = a => [...new Set(a)];
 
 function seconds(raw) {
@@ -33,13 +33,44 @@ function seconds(raw) {
   return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0;
 }
 
-const ENTITIES = { quot: '"', amp: '&', lt: '<', gt: '>', '#39': "'", '#039': "'" };
-const decode = s => String(s ?? '').replace(/&(quot|amp|lt|gt|#0?39);/g, (_, e) => ENTITIES[e]);
+const ENTITIES = {
+  quot: '"', amp: '&', lt: '<', gt: '>', apos: "'", nbsp: ' ',
+  auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß',
+  Atilde: 'Ã', Acirc: 'Â', curren: '¤', para: '¶', frac14: '¼', frac12: '½', frac34: '¾',
+  eacute: 'é', egrave: 'è', ecirc: 'ê', euml: 'ë', Eacute: 'É',
+  aacute: 'á', agrave: 'à', acirc: 'â', atilde: 'ã', aring: 'å',
+  oacute: 'ó', ograve: 'ò', ocirc: 'ô', otilde: 'õ', oslash: 'ø',
+  uacute: 'ú', ugrave: 'ù', ucirc: 'û', iacute: 'í', igrave: 'ì', icirc: 'î', iuml: 'ï',
+  ccedil: 'ç', Ccedil: 'Ç', ntilde: 'ñ', Ntilde: 'Ñ', yacute: 'ý', yuml: 'ÿ',
+  ordf: 'ª', ordm: 'º', deg: '°', copy: '©', reg: '®', plusmn: '±', sect: '§',
+  laquo: '«', raquo: '»', iexcl: '¡', iquest: '¿', macr: '¯', middot: '·', ndash: '–', mdash: '—',
+};
+const MOJIBAKE = /[\u00c2-\u00df][\u0080-\u00bf]|\u00e2[\u0080-\u00bf]{2}/;
+
+export function decode(input) {
+  let s = String(input ?? '');
+  for (let i = 0; i < 2 && s.includes('&'); i++) {
+    s = s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z0-9]+));/gi, (all, dec, hex, named) =>
+      dec ? String.fromCodePoint(+dec) : hex ? String.fromCodePoint(parseInt(hex, 16)) : ENTITIES[named] ?? ENTITIES[named?.toLowerCase()] ?? all);
+  }
+  s = s.replace(/(?:\u00c3\u00c2)+(?=[\u00a0-\u00bf])/g, '\u00c3');
+  for (let i = 0; i < 3 && MOJIBAKE.test(s); i++) {
+    const next = s.replace(/[\u0080-\u00ff]{2,}/g, chunk => {
+      const utf8 = Buffer.from(chunk, 'latin1').toString('utf8');
+      return utf8.includes('\ufffd') ? chunk : utf8;
+    });
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
+const NOT_VIDEO = /^\.(?:ezset|webp|jpe?g|png|gif|bmp|rar|zip|7z|par2?|nzb|nfo|txt|srt|ass|ssa|sub|idx|vtt|mp3|flac|ac3|aac|mka|ogg|wav|iso|exe|apk|\d{3}|r\d{2}|part)$/i;
 
 export function parseItem(raw) {
   const hash = String(raw['0'] ?? raw.hash ?? '');
   const ext = String(raw['11'] ?? raw.extension ?? '').toLowerCase();
-  if (!/^[a-z0-9]+$/i.test(hash) || !/^\.[a-z0-9]{2,5}$/.test(ext)) return null;
+  if (!/^[a-z0-9]+$/i.test(hash) || !/^\.[a-z0-9]{2,5}$/.test(ext) || NOT_VIDEO.test(ext)) return null;
   return {
     hash,
     ext,
@@ -182,7 +213,7 @@ export function looksLikeVideo(head) {
   const text = head.subarray(0, 12).toString('latin1');
   return hex === '1a45dfa3' // mkv, webm
     || /^.{4}(?:ftyp|moov|mdat|free|skip|wide|pnot)/s.test(text) // mp4, m4v, mov, 3gp
-    || text.startsWith('RIFF') || text.startsWith('FLV') || hex === '3026b275' // avi, flv, wmv
+    || text.startsWith('RIFF') || text.startsWith('FLV') || text.startsWith('OggS') || hex === '3026b275' // avi, flv, ogm, wmv
     || hex.startsWith('000001') || head[0] === 0x47 || head[4] === 0x47; // mpg, ts, m2ts
 }
 
@@ -211,16 +242,27 @@ const checker = creds => {
 
 function check(creds, file, priority = 0) {
   if (known(file) !== undefined) return Promise.resolve();
+  const account = accountId(creds);
   const run = checker(creds);
   const target = { farm: file.farm, port: file.port, file: file.hash + file.ext, name: file.name + file.ext, sig: file.sig };
+  let renewed = false;
   const round = async (n, urgency) => {
     await wait(ROUNDS[n]);
     try {
-      await run(() => follow(creds, target, n === 0 ? 4095 : 0), urgency);
-      return true;
+      return await run(() => follow(creds, target, n === 0 ? 4095 : 0), urgency);
     } catch (error) {
       if (!(error instanceof Missing)) return undefined; // busy or slow: says nothing about the file
       const soft = error instanceof Broken;
+      // An unchecked file played later may fail only because its search signature grew old.
+      if (!soft && n === 0 && priority < 0 && !renewed) {
+        renewed = true;
+        const sig = await freshSignature(creds, target).catch(() => '');
+        if (sig && sig !== target.sig) {
+          target.sig = file.sig = sig;
+          file.fetched = Date.now();
+          return round(0, urgency);
+        }
+      }
       presence.set(file.hash, false, soft ? HOUR : 24 * HOUR);
       console.log(`gone in round ${n}: ${file.name.slice(0, 80)}: ${error.message}`);
       if (soft) secondChance();
@@ -244,7 +286,11 @@ function check(creds, file, priority = 0) {
   if (!job) {
     job = (async () => {
       // The second round goes before first rounds of files further down the list.
-      if (await round(0, priority) !== true || await round(1, priority - 1000) !== true) return;
+      const first = await round(0, priority);
+      if (!first) return;
+      const url = await round(1, priority - 1000);
+      if (!url) return;
+      if (priority < 0) playCache.set(`${account}|${target.file}|${target.sig}`, { url, how: renewed ? 'renewed' : 'ok' });
       presence.set(file.hash, true, 7 * 24 * HOUR);
       if (ROUNDS.length > 2) round(2, 10_000);
     })().finally(() => running.delete(file.hash));
@@ -274,7 +320,9 @@ export async function isThere(creds, file, budget = 6000) {
 
 /** Easynews signs every search result anew, so a fresh search brings a fresh signature. */
 async function freshSignature(creds, { file, name }) {
-  const query = name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const stem = name.replace(/\.[^.]+$/, '');
+  const plain = stem.split(/[^'\u2019`´\p{L}\p{N}]+/u).filter(w => w && !/['’`´]/.test(w)).join(' ');
+  const query = (plain.length >= 8 ? plain : stem.replace(/[^\p{L}\p{N}]+/gu, ' ')).trim();
   if (!query) return '';
   const result = await slot(accountId(creds))(() => request(creds, query, 1, 250, 'fil'));
   return result?.items.find(i => i.hash + i.ext === file)?.sig ?? '';

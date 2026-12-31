@@ -4,12 +4,16 @@ import { lookup } from './meta.js';
 import { episodeTag, hasTitle, matchFile, missingYear } from './match.js';
 
 const pad = n => String(n).padStart(2, '0');
+const pad3 = n => String(n).padStart(3, '0');
 
 /** Easynews treats | as OR and quotes as a phrase; other operators must go. */
 const phrase = title => `"${title.replace(/['’`´]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()}"`;
 
-/** "Don't" is posted as "Dont" and as "Don.t". Easynews only finds the spelling that is asked for. */
-const spellings = title => (/['’`´]/.test(title) ? [title, title.replace(/['’`´]/g, ' ')] : [title]);
+/** "Don't" is posted as "Dont" and "Don.t"; "Spider-Man" as "Spider.Man" and "SpiderMan". */
+function spellings(title) {
+  const base = /['’`´]/.test(title) ? [title, title.replace(/['’`´]/g, ' ')] : [title];
+  return base.flatMap(t => (/\b\p{L}{1,6}-\p{L}{2,8}\b/u.test(t) ? [t, t.replace(/(\b\p{L}{1,6})-(\p{L}{2,8}\b)/gu, '$1$2')] : [t]));
+}
 
 function anyOf(terms) {
   const list = [...new Set(terms)];
@@ -20,6 +24,21 @@ const MAX_TITLES = 8;
 const CHECK_FILES = Number(process.env.CHECK_FILES ?? 20);
 /** With this many files in the first language, the extra searches are not needed. */
 const ENOUGH = 20;
+
+const LANG_QUERY = {
+  de: '(German | Deutsch)',
+  fr: '(French | TrueFrench | VFF | VF)',
+  es: '(Spanish | Castellano | Latino)',
+  it: '(Italian | ITA)',
+  nl: '(Dutch | NL)',
+  pt: '(Portuguese | Dublado)',
+  pl: '(Polish | Lektor | PLDUB)',
+  ru: '(Russian | RUS)',
+  tr: '(Turkish | Turkce)',
+  cs: '(Czech | CZ)',
+  hu: '(Hungarian | HUN)',
+  ro: '(Romanian | RO)',
+};
 
 /**
  * "Harry Potter 1 Der Stein der Weisen" does not contain the phrase "Harry Potter und der
@@ -34,33 +53,75 @@ function looseQueries(want) {
     .map(w => ({ text: w.join(' '), field: 'fil', extra: true }));
 }
 
-/**
- * Returns [{ text, field, extra }]. `field` is gps (everything) or fil (file names only).
- * `extra` searches only run if the others find too little.
- */
-export function buildQueries(want) {
+function phraseGroup(rawTitles, limit = MAX_TITLES) {
+  const seen = new Set();
   const names = [];
-  for (const title of want.titles) {
+  for (const title of rawTitles) {
     const forms = title.includes('&') ? [title.replace(/&/g, ' '), title.replace(/&/g, 'and')] : [title];
-    for (const f of forms.flatMap(spellings)) if (phrase(f).length > 3) names.push(phrase(f));
+    for (const f of forms.flatMap(spellings)) {
+      const p = phrase(f);
+      const key = p.toLowerCase();
+      if (p.length > 3 && !seen.has(key)) {
+        seen.add(key);
+        names.push(p);
+      }
+    }
   }
   // "Die Matrix" adds nothing when "Matrix" is searched as well.
   const inner = names.map(n => n.slice(1, -1).toLowerCase());
   const needed = names.filter((_, i) => !inner.some((other, j) => j !== i && other !== inner[i] && ` ${inner[i]} `.includes(` ${other} `)));
-  const titles = anyOf(needed.slice(0, MAX_TITLES));
+  return anyOf(needed.slice(0, limit));
+}
+
+/**
+ * Returns [{ text, field, extra }]. `field` is gps (everything) or fil (file names only).
+ * `extra` searches only run if the others find too little.
+ */
+export function buildQueries(want, languages = []) {
+  const titles = phraseGroup(want.titles);
+  const langTag = LANG_QUERY[languages[0]];
+  const langExtra = langTag ? [{ text: `${titles} ${langTag}`, field: 'gps', extra: true }] : [];
   if (want.type === 'movie') {
+    const prefixExtra = want.year && want.prefixTitles?.length ? [{ text: `${phraseGroup(want.prefixTitles)} ${want.year}`, field: 'gps', extra: true }] : [];
     // Without a year the poster name would match too ("John_Matrix"), so only file names count.
-    return [...(want.year ? [{ text: `${titles} ${want.year}`, field: 'gps' }] : []), { text: titles, field: 'fil' }, ...looseQueries(want)];
+    return [...(want.year ? [{ text: `${titles} ${want.year}`, field: 'gps' }] : []), { text: titles, field: 'fil' }, ...looseQueries(want), ...prefixExtra, ...langExtra];
   }
   // Only single words work inside a second OR group; phrases make Easynews ignore the group.
   const { season: s, episode: e, absolute } = want;
+  const sTags = [`S${pad(s)}E${pad(e)}`];
+  if (want.anime) {
+    if (absolute && (s > 1 || absolute !== e)) {
+      sTags.push(`S01E${pad(absolute)}`, `S01E${pad3(absolute)}`, `S${pad(s)}E${pad(absolute)}`, `S${pad(s)}E${pad3(absolute)}`);
+    } else if (e < 100) {
+      sTags.push(`S${pad(s)}E${pad3(e)}`);
+    }
+  }
   const other = [`${s}x${pad(e)}`];
+  if (s < 10 && (want.anime || languages.length)) other.push(`0${s}x${pad(e)}`);
   if (s === 1) other.push(`E${pad(e)}`); // old series are often posted without a season
-  if (want.anime) for (const n of [absolute, s === 1 ? e : undefined]) if (n) other.push(pad(n));
+  if (want.anime) {
+    for (const n of [absolute, s === 1 ? e : undefined]) {
+      if (n) other.push(pad(n), `E${pad(n)}`, `E${pad3(n)}`);
+    }
+  }
+  const animeFil = [];
+  if (want.anime) {
+    const filNums = [];
+    for (const n of [absolute, s === 1 ? e : undefined]) {
+      if (n) filNums.push(pad3(n), `E${pad3(n)}`, pad(n));
+    }
+    if (filNums.length) animeFil.push({ text: `${titles} ${anyOf(filNums)}`, field: 'fil' });
+    if (want.seasonTitles?.length) {
+      const seasonGroup = phraseGroup(want.seasonTitles, 4);
+      const seasonNums = [`S${pad(s)}E${pad(e)}`, `S01E${pad(e)}`, `E${pad(e)}`, pad(e)];
+      if (absolute) seasonNums.push(pad(absolute), pad3(absolute), `E${pad(absolute)}`);
+      if (seasonGroup) animeFil.push({ text: `${seasonGroup} ${anyOf(seasonNums)}`, field: 'gps' });
+    }
+  }
   // Miniseries are often posted as "Merlin.Episode.1.1998" or "Merlin.1998.Part.1".
   const miniseries = s === 1 && want.onlySeason && want.year && want.endYear === want.year
     ? [{ text: `${titles} ${want.year} (Episode | Part | Teil | Folge)`, field: 'gps' }] : [];
-  return [{ text: `${titles} S${pad(s)}E${pad(e)}`, field: 'gps' }, { text: `${titles} ${anyOf(other)}`, field: 'gps' }, ...miniseries];
+  return [{ text: `${titles} ${anyOf(sTags)}`, field: 'gps' }, { text: `${titles} ${anyOf(other)}`, field: 'gps' }, ...animeFil, ...miniseries, ...langExtra];
 }
 
 /** Reads on only while the end of a page still brings usable files. */
@@ -93,17 +154,17 @@ const LANG = {
   de: ['ger', 'deu', 'de'], en: ['eng', 'en'], fr: ['fre', 'fra', 'fr'], es: ['spa', 'es'], it: ['ita', 'it'],
   nl: ['dut', 'nld', 'nl'], pt: ['por', 'pt'], pl: ['pol', 'pl'], ru: ['rus', 'ru'], ja: ['jpn', 'ja'], ko: ['kor', 'ko'],
   zh: ['chi', 'zho', 'zh'], sv: ['swe', 'sv'], da: ['dan', 'da'], no: ['nor', 'nob', 'no'], fi: ['fin', 'fi'],
-  tr: ['tur', 'tr'], cs: ['cze', 'ces', 'cs'], hu: ['hun', 'hu'], ar: ['ara', 'ar'], hi: ['hin', 'hi'], uk: ['ukr', 'uk'], el: ['gre', 'ell', 'el'], ro: ['rum', 'ron', 'ro'], he: ['heb', 'he'], th: ['tha', 'th'],
+  tr: ['turkish', 'tur', 'tr'], cs: ['cze', 'ces', 'cs'], hu: ['hun', 'hu'], ar: ['ara', 'ar'], hi: ['hin', 'hi'], uk: ['ukr', 'uk'], el: ['gre', 'ell', 'el'], ro: ['rum', 'ron', 'ro'], he: ['heb', 'he'], th: ['tha', 'th'],
 };
 const TO2 = new Map(Object.entries(LANG).flatMap(([two, all]) => all.map(c => [c, two])));
-const two = codes => [...new Set(codes.map(c => TO2.get(c) ?? c).filter(c => c && c !== 'und'))];
+const two = codes => [...new Set(codes.map(c => TO2.get(c) ?? c).filter(c => c && c !== 'und' && c !== 'zxx' && /^[a-z]{2,3}$/.test(c)))];
 
 const NAME_LANG = Object.entries({
-  de: 'german|deutsch', en: 'english', fr: 'french|truefrench|vff|vfq|vfi|vf2', es: 'spanish|castellano', it: 'italian|ita',
+  de: 'german|deutsch|staffel', en: 'english|englisch', fr: 'french|truefrench|vff|vfq|vfi|vf2', es: 'spanish|castellano', it: 'italian|ita',
   nl: 'dutch', pt: 'portuguese|dublado', pl: 'polish|pldub|lektor', ru: 'russian|rus', ja: 'japanese', ko: 'korean',
   zh: 'chinese|mandarin|cantonese', sv: 'swedish', da: 'danish', no: 'norwegian', fi: 'finnish', tr: 'turkish', cs: 'czech',
   hu: 'hungarian', ar: 'arabic', hi: 'hindi', uk: 'ukrainian|ukr', el: 'greek', ro: 'romanian', he: 'hebrew', th: 'thai',
-}).map(([code, all]) => [code, new RegExp(`\\b(?:${all})\\b(?! ?-?sub(?:s|bed|titles?|titled)?\\b)`, 'i')]);
+}).map(([code, all]) => [code, new RegExp(`(?<!\\bsub(?:s|bed|titles?|titled)?[\\s:._-]*)\\b(?:${all})\\b(?![\\s._-]*sub(?:s|bed|titles?|titled)?\\b)`, 'i')]);
 
 /**
  * Tracks are often labelled wrong or not at all, so the release name adds to them.
@@ -112,9 +173,10 @@ const NAME_LANG = Object.entries({
 export function languagesOf(file, label, titles = []) {
   const audio = two(file.audio);
   let text = label.replace(/[._]/g, ' ');
-  for (const title of titles) {
-    if (!NAME_LANG.some(([, re]) => re.test(title))) continue;
-    const parts = title.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  for (const title of titles.flatMap(spellings)) {
+    const clean = title.replace(/['’`´]/g, '');
+    if (!NAME_LANG.some(([, re]) => re.test(clean))) continue;
+    const parts = clean.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     text = text.replace(new RegExp(parts.join('[^\\p{L}\\p{N}]+'), 'giu'), ' ');
   }
   for (const [code, re] of NAME_LANG) if (!audio.includes(code) && re.test(text)) audio.push(code);
@@ -133,12 +195,12 @@ export function inChosenLanguage(file, config, want) {
 
 export function details(label, file) {
   const t = label.replace(/[._]/g, ' ');
-  const source = /\bremux\b/i.test(t) || /bdremux/i.test(t) ? 'REMUX'
-    : /\b(?:blu-?ray|bdrip|brrip|bd)\b/i.test(t) ? 'BluRay'
+  const source = /\bremux\b/i.test(t) || /(?:bd|uhd)remux/i.test(t) ? 'REMUX'
+    : /\b(?:blu-?ray|uhdbd|bdrip|brrip|bdmux|bd)\b/i.test(t) ? 'BluRay'
     : /\bweb-?dl\b/i.test(t) ? 'WEB-DL' : /\bweb-?rip\b/i.test(t) ? 'WEBRip' : /\bweb\b/i.test(t) ? 'WEB'
     : /\bhdtv\b/i.test(t) ? 'HDTV' : /\bdvd(?:rip|r|5|9)?\b/i.test(t) ? 'DVD'
     : /\b(?:cam|telesync|hdcam|hdts)\b/i.test(t) ? 'CAM' : '';
-  const hdr = [/\b(?:dv|dovi|dolby ?vision)\b/i.test(t) && 'DV', /\bhdr10(?:\+|plus)/i.test(t) ? 'HDR10+' : /\bhdr(?:10)?\b/i.test(t) && 'HDR'].filter(Boolean).join('/');
+  const hdr = [/\b(?:dv|dovi|dolby ?vision)\b/i.test(t) && 'DV', /\bhdr10(?:\+|plus|p\b)/i.test(t) ? 'HDR10+' : /\bhdr(?:10)?\b/i.test(t) ? 'HDR' : /\bhlg\b/i.test(t) && 'HLG'].filter(Boolean).join('/');
   const v = file.vcodec;
   const video = /HEVC|H265|HVC/.test(v) ? 'HEVC' : /AV1|AV01/.test(v) ? 'AV1' : /264|AVC/.test(v) ? 'H.264' : v && v !== 'UNKNOWN' ? v : '';
   const a = file.acodec;
@@ -190,10 +252,11 @@ function languageLine(found, chosen) {
   return [...mine, ...found.filter(l => !chosen.includes(l)).map(flagged)].join(' · ');
 }
 
-/** Same name and same size: a repost of the identical file. */
+/** Same name and same size: a repost of the identical file. Prefer one not known to be gone. */
 function unique(files) {
   const seen = new Set();
-  return files.filter(f => {
+  const ordered = [...files.filter(f => known(f) !== false), ...files.filter(f => known(f) === false)];
+  return ordered.filter(f => {
     const keys = [f.hash, `${f.label.toLowerCase()}|${f.size}`];
     if (keys.some(k => seen.has(k))) return false;
     keys.forEach(k => seen.add(k));
@@ -233,7 +296,8 @@ export async function findFiles(config, type, id, report = {}) {
   report.titles = want.titles.slice(0, MAX_TITLES);
   report.metaMs = Date.now() - started;
 
-  const queries = buildQueries(want);
+  const queries = buildQueries(want, config.languages);
+  const allTitles = [...want.titles, ...(want.seasonTitles ?? [])];
   const pages = Number(process.env.MAX_PAGES) || 3;
   const settled = [];
   const rejected = {};
@@ -252,13 +316,16 @@ export async function findFiles(config, type, id, report = {}) {
           rejected[m.why] = (rejected[m.why] ?? 0) + 1;
           continue;
         }
-        matched.push({ ...file, farm, port, label: m.label, via: m.via, year: missingYear(m.via === 'subject' ? m.label : file.name, file.seconds, want), res: resolution(file), languages: languagesOf(file, `${m.label} ${file.name}`, want.titles) });
+        matched.push({ ...file, farm, port, label: m.label, via: m.via, year: missingYear(m.via === 'subject' ? m.label : file.name, file.seconds, want), res: resolution(file), languages: languagesOf(file, `${m.label} ${file.name} ${file.subject}`, allTitles) });
       }
     }
   };
   await run(queries.filter(q => !q.extra));
-  const found = unique(matched).filter(f => f.languages.includes(config.languages[0]) && fits(f)).length;
-  if (found < ENOUGH) await run(queries.filter(q => q.extra));
+  const extra = queries.filter(q => q.extra);
+  if (extra.length) {
+    const found = unique(matched).filter(f => known(f) !== false && f.languages.includes(config.languages[0]) && fits(f)).length;
+    if (found < ENOUGH) await run(extra);
+  }
   if (!settled.some(s => s.status === 'fulfilled')) throw settled[0].reason;
   report.queries = settled.map(s => ({ query: s.query, total: s.value?.total ?? null, error: s.reason?.message }));
   report.searchMs = Date.now() - started - report.metaMs;
@@ -276,7 +343,7 @@ export async function findFiles(config, type, id, report = {}) {
   const checkStarted = Date.now();
   const budget = Number(process.env.CHECK_MS ?? 4000);
   // Only the first chosen language is checked in advance, everything else when it is played.
-  const inAdvance = budget > 0 ? wanted.filter(f => f.languages.includes(config.languages[0])).slice(0, CHECK_FILES) : [];
+  const inAdvance = budget > 0 ? wanted.filter(f => known(f) !== false && f.languages.includes(config.languages[0])).slice(0, CHECK_FILES) : [];
   // AIOStreams gives up after 7 seconds, so a slow search leaves less time for the check.
   await checkFiles(config, inAdvance, Math.max(Math.min(budget, 6000 - (checkStarted - started)), Math.min(budget, 800)));
   report.checkMs = Date.now() - checkStarted;
@@ -300,7 +367,7 @@ export async function findFiles(config, type, id, report = {}) {
   return { want, files: shown };
 }
 
-const IN_NAME = /(?:^|[^a-z0-9])(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|[48]k|uhd|fhd|hd)(?![a-z0-9])/i;
+const IN_NAME = /(?:^|[^a-z0-9])(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|[48]k|uhd|fhd|(?<!dts[- ._])hd)(?![a-z0-9])/i;
 
 /**
  * AIOStreams reads resolution and year from file and folder names only. What Easynews
